@@ -93,29 +93,45 @@ fn main() -> glib::ExitCode {
         if smoke {
             let app=app.clone();
             let failure=result.clone();
-            glib::timeout_add_local_once(Duration::from_millis(420),move ||{
-                // Quartz CI sessions do not consistently report GdkWindow mapped
-                // even after GTK has laid out the native controls.
-                let worked=window.is_visible() && skin.canvas.area.width()>0 && stack.visible_child_name().as_deref()==Some("skin");
+            let stage=Cell::new(0u8);
+            let ticks=Cell::new(0u16);
+            glib::timeout_add_local(Duration::from_millis(100),move ||{
+                let _keep_temp=&temp;
+                ticks.set(ticks.get()+1);
+                let phase=stage.get();
                 let visible=window.is_visible();
                 let mapped=window.is_mapped();
                 let skin_width=skin.canvas.area.width();
-                skin.canvas.start(Some((8,8)));
-                skin.canvas.finish();
-                skin.flush();
-                stack.set_visible_child_name("pack");
-                glib::timeout_add_local_once(Duration::from_millis(420),move ||{
-                    let pack_result=pack.smoke();
-                    let pack_width=pack.canvas.area.width();
-                    let works=worked && pack_width>0 && pack_result.is_ok()
-                        && directory.join("skin.png").is_file();
-                    failure.set(!works);
-                    if works { println!("PASS CuteCubeDesign GTK skin editing, draft, texture list and ZIP export"); }
-                    else { eprintln!("CuteCubeDesign GTK smoke check failed: visible={visible} mapped={mapped} skin_width={skin_width} pack_width={pack_width} pack={pack_result:?}"); }
+                let pack_width=pack.canvas.area.width();
+                if ticks.get()>120 {
+                    eprintln!("CuteCubeDesign GTK smoke check timed out: phase={phase} visible={visible} mapped={mapped} skin_width={skin_width} pack_width={pack_width}");
+                    failure.set(true);
                     window.close();
-                    drop(temp);
                     app.quit();
-                });
+                    return glib::ControlFlow::Break;
+                }
+                if phase==0 {
+                    // A slow first font cache can delay the initial Quartz layout.
+                    // Exercise the page only after its actual canvas has a size.
+                    if !visible || skin_width==0 || stack.visible_child_name().as_deref()!=Some("skin") {
+                        return glib::ControlFlow::Continue;
+                    }
+                    skin.canvas.start(Some((8,8)));
+                    skin.canvas.finish();
+                    skin.flush();
+                    stack.set_visible_child_name("pack");
+                    stage.set(1);
+                    return glib::ControlFlow::Continue;
+                }
+                if pack_width==0 { return glib::ControlFlow::Continue; }
+                let pack_result=pack.smoke();
+                let works=pack_result.is_ok() && directory.join("skin.png").is_file();
+                failure.set(!works);
+                if works { println!("PASS CuteCubeDesign GTK skin editing, draft, texture list and ZIP export"); }
+                else { eprintln!("CuteCubeDesign GTK smoke check failed: pack={pack_result:?}"); }
+                window.close();
+                app.quit();
+                glib::ControlFlow::Break
             });
         }
         glib::ExitCode::SUCCESS
