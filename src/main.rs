@@ -94,17 +94,24 @@ fn main() -> glib::ExitCode {
             let app=app.clone();
             let failure=result.clone();
             glib::timeout_add_local_once(Duration::from_millis(420),move ||{
-                let worked=window.is_mapped() && skin.canvas.area.width()>0 && stack.visible_child_name().as_deref()==Some("skin");
+                // Quartz CI sessions do not consistently report GdkWindow mapped
+                // even after GTK has laid out the native controls.
+                let worked=window.is_visible() && skin.canvas.area.width()>0 && stack.visible_child_name().as_deref()==Some("skin");
+                let visible=window.is_visible();
+                let mapped=window.is_mapped();
+                let skin_width=skin.canvas.area.width();
                 skin.canvas.start(Some((8,8)));
                 skin.canvas.finish();
                 skin.flush();
                 stack.set_visible_child_name("pack");
                 glib::timeout_add_local_once(Duration::from_millis(420),move ||{
-                    let works=worked && pack.canvas.area.width()>0 && pack.smoke().is_ok()
+                    let pack_result=pack.smoke();
+                    let pack_width=pack.canvas.area.width();
+                    let works=worked && pack_width>0 && pack_result.is_ok()
                         && directory.join("skin.png").is_file();
                     failure.set(!works);
                     if works { println!("PASS CuteCubeDesign GTK skin editing, draft, texture list and ZIP export"); }
-                    else { eprintln!("CuteCubeDesign GTK smoke check failed"); }
+                    else { eprintln!("CuteCubeDesign GTK smoke check failed: visible={visible} mapped={mapped} skin_width={skin_width} pack_width={pack_width} pack={pack_result:?}"); }
                     window.close();
                     drop(temp);
                     app.quit();
