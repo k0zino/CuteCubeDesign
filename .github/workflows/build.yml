@@ -1,0 +1,97 @@
+name: Native packages
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libadwaita-1-dev xvfb xauth
+      - run: cargo fmt --check
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+      - run: packaging/linux.sh
+      - run: xvfb-run -a dbus-run-session -- dist/linux/cutecube-design --smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CuteCubeDesign-linux-amd64
+          path: dist/CuteCubeDesign-linux-amd64.deb
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CuteCubeDesign-linux-runtime
+          path: dist/linux
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            zip
+            mingw-w64-ucrt-x86_64-binutils
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-rust
+            mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-libadwaita
+            mingw-w64-ucrt-x86_64-adwaita-icon-theme
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+      - run: packaging/windows.sh
+      - name: Launch portable application without MSYS2 runtime paths
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $exe = (Resolve-Path '.\dist\windows\CuteCubeDesign.exe').Path
+          $p = Start-Process -FilePath $exe -ArgumentList '--smoke' -PassThru
+          if (!$p.WaitForExit(45000)) {
+            $p.Kill()
+            throw 'GTK smoke test timed out'
+          }
+          if ($p.ExitCode -ne 0) { throw "GTK smoke exit $($p.ExitCode)" }
+      - run: cd dist/windows && zip -q -r ../CuteCubeDesign-windows-x64.zip .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CuteCubeDesign-windows-x64
+          path: dist/CuteCubeDesign-windows-x64.zip
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: brew install libadwaita dylibbundler adwaita-icon-theme hicolor-icon-theme
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+      - run: packaging/macos.sh
+      - name: Launch the relocated app bundle
+        run: |
+          stage=$(mktemp -d)
+          ditto dist/macos/CuteCubeDesign.app "$stage/CuteCubeDesign.app"
+          "$stage/CuteCubeDesign.app/Contents/MacOS/CuteCubeDesign" --smoke
+      - run: ditto -c -k --sequesterRsrc --keepParent dist/macos/CuteCubeDesign.app dist/CuteCubeDesign-macos-arm64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CuteCubeDesign-macos-arm64
+          path: dist/CuteCubeDesign-macos-arm64.zip
+          if-no-files-found: error

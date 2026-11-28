@@ -1,0 +1,31 @@
+[package]
+name = "cutecube-design"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[features]
+default = ["desktop"]
+desktop = ["dep:gtk", "dep:adw"]
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde_json = "1"
+sha1 = "0.10"
+smallvec = "1"
+tempfile = "3"
+ureq = { version = "2.12", default-features = false, features = ["tls"] }
+zip = { version = "4", default-features = false, features = ["deflate"] }
+gtk = { package = "gtk4", version = "0.10", optional = true }
+adw = { package = "libadwaita", version = "0.8", optional = true, features = ["v1_2"] }
+
+[[bin]]
+name = "cutecube-design"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[profile.dev]
+debug = 0

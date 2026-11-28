@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=CuteCubeDesign
+Comment=Minecraft resource pack and skin editor
+Comment[zh_CN]=Minecraft 材质包与皮肤编辑器
+Exec=cutecube-design
+Icon=applications-graphics
+Terminal=false
+Categories=Graphics;2DGraphics;
