@@ -1,0 +1,41 @@
+name: Intel macOS package
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos-intel:
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install native Quartz libraries
+        run: |
+          release=v2.12.7
+          package=MacPorts-2.12.7-15-Sequoia.pkg
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/$package" "https://github.com/macports/macports-base/releases/download/$release/$package"
+          printf '87b2e87ed7adc4aca947b42eb7ff991614cc0edfccb486237f2bbc75f28aae63  %s\n' "$RUNNER_TEMP/$package" | shasum -a 256 --check
+          sudo installer -pkg "$RUNNER_TEMP/$package" -target /
+          sudo /opt/local/bin/port -N selfupdate
+          sudo /opt/local/bin/port -N install cairo +quartz pango +quartz gtk4 +quartz libadwaita adwaita-icon-theme dylibbundler pkgconfig
+          echo /opt/local/bin >> "$GITHUB_PATH"
+          echo PKG_CONFIG_PATH=/opt/local/lib/pkgconfig:/opt/local/share/pkgconfig >> "$GITHUB_ENV"
+          echo CUTECUBE_MACPORTS=1 >> "$GITHUB_ENV"
+      - run: cargo test --locked --release
+      - run: cargo build --locked --release
+      - run: packaging/macos.sh
+      - name: Launch the relocated app bundle
+        run: |
+          stage=$(mktemp -d)
+          ditto dist/macos/CuteCubeDesign.app "$stage/CuteCubeDesign.app"
+          "$stage/CuteCubeDesign.app/Contents/MacOS/cutecube-design" --smoke
+      - run: ditto -c -k --sequesterRsrc --keepParent dist/macos/CuteCubeDesign.app dist/CuteCubeDesign-macos-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CuteCubeDesign-macos-x64
+          path: dist/CuteCubeDesign-macos-x64.zip
+          if-no-files-found: error
