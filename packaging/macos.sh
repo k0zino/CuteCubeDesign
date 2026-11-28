@@ -6,7 +6,7 @@ cd "$root"
 binary="${1:-target/release/cutecube-design}"
 bundle=dist/macos/CuteCubeDesign.app
 contents="$bundle/Contents"
-mkdir -p "$contents/"{MacOS,Frameworks,Resources/share/icons,Resources/share/glib-2.0,Resources/licenses}
+mkdir -p "$contents/"{MacOS,Frameworks,Resources/share/icons,Resources/share/glib-2.0/schemas,Resources/licenses}
 cp "$binary" "$contents/MacOS/cutecube-design"
 cp packaging/Info.plist "$contents/"
 cp packaging/macos-launcher "$contents/MacOS/CuteCubeDesign"

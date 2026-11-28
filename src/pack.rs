@@ -44,6 +44,26 @@ pub fn is_sound(path: &str) -> bool {
         .is_some_and(|(_, p)| p.starts_with("sounds/") && p.ends_with(".ogg"))
 }
 
+fn zip_count(bytes: &[u8]) -> Result<usize> {
+    let end = bytes.len().checked_sub(22).context("ZIP 文件过短")?;
+    let footer = (bytes.len().saturating_sub(65_557)..=end)
+        .rev()
+        .find_map(|at| {
+            let bytes = &bytes[at..];
+            (bytes.starts_with(b"PK\x05\x06")
+                && u16::from_le_bytes([bytes[20], bytes[21]]) as usize == bytes.len() - 22)
+                .then_some(bytes)
+        })
+        .context("找不到 ZIP 目录")?;
+    let count = u16::from_le_bytes([footer[10], footer[11]]) as usize;
+    ensure!(
+        footer[4..8] == [0; 4] && footer[8..10] == footer[10..12],
+        "不支持分卷 ZIP"
+    );
+    ensure!((1..=MAX_COUNT).contains(&count), "ZIP 文件数量超出限制");
+    Ok(count)
+}
+
 fn parse_metadata(bytes: &[u8]) -> Result<Value> {
     ensure!(bytes.len() <= 1024 * 1024, "pack.mcmeta 过大");
     let metadata: Value =
@@ -67,7 +87,9 @@ impl Pack {
 
     pub fn open(bytes: &[u8]) -> Result<Self> {
         ensure!(bytes.len() as u64 <= MAX_ZIP, "材质包 ZIP 最多 64 MB");
+        let declared = zip_count(bytes)?;
         let mut archive = ZipArchive::new(Cursor::new(bytes))?;
+        ensure!(archive.len() == declared, "材质包包含重复路径");
         ensure!(
             !archive.is_empty()
                 && archive.len() <= MAX_COUNT
@@ -152,7 +174,15 @@ impl Pack {
 
     pub fn merge(&mut self, other: &Self, selected: &BTreeSet<String>, overwrite: bool) {
         for path in selected {
-            if path == "pack.mcmeta" {
+            if path == "pack.mcmeta"
+                || (!overwrite
+                    && self.files.get(path).is_some_and(|current| {
+                        other
+                            .files
+                            .get(path)
+                            .is_some_and(|incoming| incoming != current)
+                    }))
+            {
                 continue;
             }
             for name in [path.clone(), format!("{path}.mcmeta")] {
@@ -441,5 +471,76 @@ pub fn extend_dependencies(files: &Files, selected: &mut BTreeSet<String>) {
                 children.push_back(dep.clone());
             }
         }
+    }
+}
+
+pub struct BaseLibrary {
+    pub files: Files,
+    pub names: BTreeMap<String, String>,
+}
+
+impl BaseLibrary {
+    pub fn from_jar(files: Files) -> Self {
+        Self {
+            files,
+            names: BTreeMap::new(),
+        }
+    }
+
+    pub fn from_cutecube(directory: &Path) -> Result<Self> {
+        let index: Value = serde_json::from_slice(&crate::read_file(
+            &directory.join("index.json"),
+            4 * 1024 * 1024,
+        )?)?;
+        let textures = index["textures"].as_array().context("原版贴图清单不完整")?;
+        ensure!(textures.len() <= MAX_COUNT, "原版贴图清单过大");
+        let mut base = Self::from_jar(Files::new());
+        let mut total = 0;
+        for texture in textures {
+            let Some(path) = texture["path"]
+                .as_str()
+                .filter(|p| is_texture(p) && safe_path(p))
+            else {
+                continue;
+            };
+            let data = crate::read_file(&directory.join(path), MAX_FILE)?;
+            total += data.len() as u64;
+            ensure!(total <= MAX_TOTAL, "原版贴图过大");
+            base.files.insert(path.into(), data.into());
+            if let Some(name) = texture["name"].as_str() {
+                base.names.insert(path.to_owned(), name.to_owned());
+            }
+            if let Some(metadata) = texture["metadata"]
+                .as_str()
+                .filter(|m| *m == format!("{path}.mcmeta"))
+            {
+                let data = crate::read_file(&directory.join(metadata), 1024 * 1024)?;
+                total += data.len() as u64;
+                ensure!(total <= MAX_TOTAL, "原版贴图过大");
+                base.files.insert(metadata.into(), data.into());
+            }
+        }
+        let preview: Value = serde_json::from_slice(&crate::read_file(
+            &directory.join("previews.json"),
+            16 * 1024 * 1024,
+        )?)?;
+        for kind in ["models", "blockstates"] {
+            if let Some(entries) = preview[kind].as_object() {
+                for (id, entry) in entries {
+                    if let Some(path) = reference(id, kind) {
+                        base.files.insert(path, serde_json::to_vec(entry)?.into());
+                    }
+                }
+            }
+        }
+        if let Some(index) = preview["index"].as_object() {
+            for (path, value) in index {
+                if is_texture(path) && safe_path(path) {
+                    base.files
+                        .insert(format!("{path}.preview"), serde_json::to_vec(value)?.into());
+                }
+            }
+        }
+        Ok(base)
     }
 }

@@ -105,7 +105,16 @@ impl TexturePreview {
         };
         let mut block_rotation = [0.; 3];
         if let Some(block) = texture_id.strip_prefix("block/") {
-            let state = read(&format!("assets/{ns}/blockstates/{block}.json"));
+            let alias = read(&format!("{path}.preview")).and_then(|entry| {
+                let items = entry.as_array()?;
+                let matching = items
+                    .iter()
+                    .find(|item| item["id"] == format!("{ns}:{block}"))
+                    .or_else(|| items.iter().find(|item| item["kind"] == "block"))?;
+                matching["id"].as_str().map(ToOwned::to_owned)
+            });
+            let qualified = alias.unwrap_or_else(|| format!("{ns}:{block}"));
+            let state = pack::reference(&qualified, "blockstates").and_then(|file| read(&file));
             if let Some(state) = state {
                 let selected = state["variants"]
                     .as_object()
@@ -227,6 +236,17 @@ impl TexturePreview {
                         else {
                             continue;
                         };
+                        let image = if image.width() > 256 || image.height() > 256 {
+                            let scale = 256. / f64::from(image.width().max(image.height()));
+                            image::imageops::resize(
+                                &image,
+                                (f64::from(image.width()) * scale).round().max(1.) as u32,
+                                (f64::from(image.height()) * scale).round().max(1.) as u32,
+                                image::imageops::FilterType::Nearest,
+                            )
+                        } else {
+                            image
+                        };
                         images.insert(source.clone(), image);
                     }
                     &images[&source]
@@ -238,7 +258,7 @@ impl TexturePreview {
                         .clamp(0., 16.)
                 });
                 let [u0, v0, u1, v1] = uv;
-                let iw = image.width().min(512);
+                let iw = image.width().min(128);
                 let ih = image
                     .height()
                     .min(if image.height() > image.width() * 2 {
@@ -246,7 +266,7 @@ impl TexturePreview {
                     } else {
                         image.height()
                     })
-                    .min(512);
+                    .min(128);
                 let w = ((u0 - u1).abs() / 16. * f64::from(iw)).ceil().max(1.) as u32;
                 let h = ((v0 - v1).abs() / 16. * f64::from(ih)).ceil().max(1.) as u32;
                 let mut texture = RgbaImage::from_fn(w, h, |x, y| {

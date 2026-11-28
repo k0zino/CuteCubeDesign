@@ -125,6 +125,13 @@ fn style() {
     let Some(display) = gdk::Display::default() else {
         return;
     };
+    #[cfg(target_os = "macos")]
+    if let Ok(path) = std::env::current_exe() {
+        if let Some(contents) = path.parent().and_then(std::path::Path::parent) {
+            gtk::IconTheme::for_display(&display)
+                .add_search_path(contents.join("Resources/share/icons"));
+        }
+    }
     let css = gtk::CssProvider::new();
     css.load_from_data(
         "

@@ -5,7 +5,7 @@ use crate::{
 use adw::prelude::*;
 use anyhow::{Context, Result, ensure};
 use cutecube_design::{
-    pack::{self, Files, Pack},
+    pack::{self, BaseLibrary, Files, Pack},
     pixel, read_file, save_file,
 };
 use gtk::{gdk, glib};
@@ -68,7 +68,7 @@ pub struct PackPage {
     pub root: gtk::Box,
     pub canvas: SharedCanvas,
     project: RefCell<Project>,
-    base: RefCell<Files>,
+    base: RefCell<BaseLibrary>,
     names: gtk::StringList,
     selected: gtk::SingleSelection,
     selected_path: gtk::Label,
@@ -113,13 +113,13 @@ impl PackPage {
             root,
             canvas: Canvas::new(RgbaImage::new(16, 16)),
             project: RefCell::new(Project::new(saved.unwrap_or_else(|| Pack::new((88, 0))))),
-            base: RefCell::new(Files::new()),
+            base: RefCell::new(BaseLibrary::from_jar(Files::new())),
             names,
             selected,
             selected_path: ui::title("选择或添加一张贴图", "heading"),
             status: ui::title("打开现有 ZIP，或从原版材质开始。", "dim-label"),
             search: gtk::SearchEntry::builder()
-                .placeholder_text("搜索材质路径")
+                .placeholder_text("搜索材质名称或路径")
                 .build(),
             version,
             category: gtk::DropDown::from_strings(&[
@@ -191,12 +191,21 @@ impl PackPage {
             label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
             item.set_child(Some(&label));
         });
-        factory.connect_bind(|_, item| {
+        let me = Rc::downgrade(self);
+        factory.connect_bind(move |_, item| {
             let item = item.downcast_ref::<gtk::ListItem>().unwrap();
             let label = item.child().and_downcast::<gtk::Label>().unwrap();
             let name = item.item().and_downcast::<gtk::StringObject>().unwrap();
-            label.set_text(&name.string());
-            label.set_tooltip_text(Some(&name.string()));
+            let path = name.string();
+            if let Some(page) = me.upgrade() {
+                let base = page.base.borrow();
+                label.set_text(
+                    base.names
+                        .get(path.as_str())
+                        .map_or(path.as_str(), String::as_str),
+                );
+            }
+            label.set_tooltip_text(Some(&path));
         });
         let list = gtk::ListView::new(Some(self.selected.clone()), Some(factory));
         let scroll = gtk::ScrolledWindow::builder()
@@ -309,7 +318,7 @@ impl PackPage {
         let me = self.clone();
         self.version.connect_selected_notify(move |_| {
             me.loading_base.set(me.loading_base.get().wrapping_add(1));
-            me.base.borrow_mut().clear();
+            *me.base.borrow_mut() = BaseLibrary::from_jar(Files::new());
             me.rebuild(me.active());
             me.try_cached_base();
         });
@@ -358,17 +367,23 @@ impl PackPage {
         ];
         let prefix = categories.get(wanted as usize).copied().unwrap_or("");
         let mut paths = BTreeSet::new();
-        for entry in p.pack.files.keys().chain(base.keys()) {
+        for entry in p.pack.files.keys().chain(base.files.keys()) {
             if pack::is_texture(entry)
-                && entry.contains(&search)
+                && (entry.contains(&search)
+                    || base
+                        .names
+                        .get(entry)
+                        .is_some_and(|label| label.to_lowercase().contains(&search)))
                 && (wanted == 0
                     || (wanted == 5 && p.pack.files.contains_key(entry))
                     || (wanted < 5 && entry.contains(prefix)))
             {
-                paths.insert(entry.as_str());
+                paths.insert(entry.clone());
             }
         }
-        let items = paths.into_iter().collect::<Vec<_>>();
+        drop(base);
+        drop(p);
+        let items = paths.iter().map(String::as_str).collect::<Vec<_>>();
         self.updating.set(true);
         self.names.splice(0, self.names.n_items(), &items);
         let index = active
@@ -378,8 +393,6 @@ impl PackPage {
         self.selected
             .set_selected(index.unwrap_or(gtk::INVALID_LIST_POSITION));
         self.updating.set(false);
-        drop(base);
-        drop(p);
         self.select(active);
     }
 
@@ -391,7 +404,7 @@ impl PackPage {
                 .pack
                 .files
                 .get(path)
-                .or_else(|| base.get(path))
+                .or_else(|| base.files.get(path))
                 .context("找不到这张贴图")?;
             pixel::decode(bytes)
         });
@@ -448,7 +461,7 @@ impl PackPage {
             self.revision.set(self.revision.get().wrapping_add(1));
             let active = self.active().filter(|p| {
                 self.project.borrow().pack.files.contains_key(p)
-                    || self.base.borrow().contains_key(p)
+                    || self.base.borrow().files.contains_key(p)
             });
             self.restore_description();
             self.rebuild(active);
@@ -607,7 +620,7 @@ impl PackPage {
                 let result = (|| -> Result<()> {
                     pack::validate_asset_name(&path, pack::is_texture)?;
                     if !me.project.borrow().pack.files.contains_key(&path)
-                        && !me.base.borrow().contains_key(&path)
+                        && !me.base.borrow().files.contains_key(&path)
                     {
                         let bytes = pixel::encode(&RgbaImage::new(16, 16))?;
                         me.edit(|p| {
@@ -636,10 +649,15 @@ impl PackPage {
         let me = self.clone();
         ui::background(
             move || {
-                if download {
-                    pack::download_base(version, &path)
+                if path.is_dir() {
+                    BaseLibrary::from_cutecube(&path)
                 } else {
-                    pack::read_base(&path)
+                    let files = if download {
+                        pack::download_base(version, &path)?
+                    } else {
+                        pack::read_base(&path)?
+                    };
+                    Ok(BaseLibrary::from_jar(files))
                 }
             },
             move |result| {
@@ -648,7 +666,7 @@ impl PackPage {
                 }
                 match result {
                     Ok(files) => {
-                        let count = files.keys().filter(|p| pack::is_texture(p)).count();
+                        let count = files.files.keys().filter(|p| pack::is_texture(p)).count();
                         *me.base.borrow_mut() = files;
                         me.rebuild(me.active());
                         me.status.set_text(&format!("已载入 {count} 张原版贴图"));
@@ -665,8 +683,17 @@ impl PackPage {
     }
     fn try_cached_base(self: &Rc<Self>) {
         let cached = self.cache_path();
-        if cached.is_file() {
-            self.load_base(cached, false);
+        let version = self.choice().0;
+        let cube_base = std::env::var_os("CUTECUBE_DESIGN_BASE")
+            .map(PathBuf::from)
+            .map(|root| root.join(format!("java-{version}")));
+        let installed = minecraft_jar(version);
+        if let Some(path) = cube_base
+            .filter(|path| path.is_dir())
+            .or_else(|| cached.is_file().then_some(cached))
+            .or_else(|| installed.filter(|path| path.is_file()))
+        {
+            self.load_base(path, false);
         }
     }
 
@@ -698,7 +725,7 @@ impl PackPage {
             .files
             .get(&file)
             .cloned()
-            .or_else(|| self.base.borrow().get(&file).cloned());
+            .or_else(|| self.base.borrow().files.get(&file).cloned());
         let value = data
             .and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok())
             .map(|json| json.to_string())
@@ -871,8 +898,12 @@ impl PackPage {
         let image = self.canvas.doc.borrow().image.clone();
         let project = self.project.borrow();
         let base = self.base.borrow();
-        let preview =
-            crate::texture_preview::TexturePreview::new(&path, image, &project.pack.files, &base);
+        let preview = crate::texture_preview::TexturePreview::new(
+            &path,
+            image,
+            &project.pack.files,
+            &base.files,
+        );
         preview.present(&ui::window(&self.root));
     }
 
@@ -894,4 +925,23 @@ impl PackPage {
         );
         Ok(())
     }
+}
+
+fn minecraft_jar(version: &str) -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os(if cfg!(windows) {
+        "APPDATA"
+    } else {
+        "HOME"
+    })?);
+    let directory = if cfg!(target_os = "macos") {
+        "Library/Application Support/minecraft"
+    } else {
+        ".minecraft"
+    };
+    Some(
+        home.join(directory)
+            .join("versions")
+            .join(version)
+            .join(format!("{version}.jar")),
+    )
 }
