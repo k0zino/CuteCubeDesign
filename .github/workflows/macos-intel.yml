@@ -10,6 +10,10 @@ jobs:
   macos-intel:
     runs-on: macos-15-intel
     timeout-minutes: 45
+    env:
+      # dylibbundler rewrites every Homebrew/MacPorts path to a bundled path.
+      # Reserve enough Mach-O load-command space when linking the executable.
+      RUSTFLAGS: -C link-arg=-Wl,-headerpad_max_install_names
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
