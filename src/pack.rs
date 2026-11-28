@@ -81,7 +81,7 @@ impl Pack {
         };
         Self {
             files: BTreeMap::new(),
-            metadata: json!({"pack":{"description":"由 CuteCube Assets 制作的材质包","min_format":version,"max_format":version}}),
+            metadata: json!({"pack":{"description":"由 CuteCubeDesign 制作的材质包","min_format":version,"max_format":version}}),
         }
     }
 
