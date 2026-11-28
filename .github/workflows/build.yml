@@ -91,7 +91,7 @@ jobs:
         run: |
           stage=$(mktemp -d)
           ditto dist/macos/CuteCubeDesign.app "$stage/CuteCubeDesign.app"
-          "$stage/CuteCubeDesign.app/Contents/MacOS/cutecube-design" --smoke
+          "$stage/CuteCubeDesign.app/Contents/MacOS/CuteCubeDesign" --smoke
       - run: ditto -c -k --sequesterRsrc --keepParent dist/macos/CuteCubeDesign.app dist/CuteCubeDesign-macos-arm64.zip
       - uses: actions/upload-artifact@v4
         with:
